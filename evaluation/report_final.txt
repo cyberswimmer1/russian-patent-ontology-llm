@@ -1,0 +1,24 @@
+===== pred_final.jsonl =====
+Оценено патентов: 221 (отсутствуют в pred: 6)
+
+Entity (mention-level, strict: тип+точный span)
+  Тип                       P      R     F1   F1 мягк.
+  SYSTEM                0.525  0.222  0.312      0.423
+  COMPONENT             0.481  0.351  0.406      0.560
+  COMPONENT-FUNCTION    0.105  0.064  0.079      0.247
+  TECH-RESULT           0.483  0.479  0.481      0.860
+  MICRO                 0.474  0.339  0.395
+
+Entity (object-level, coref-aware)
+  P=0.667  R=0.783  F1=0.721
+
+Relation (по парам сущностей)
+  P=0.341  R=0.466  F1=0.394   (tp=1187, pred=3483, gold=2546)
+
+Ontology-level
+  SYS=1: 221/221 (100.0%)
+  TR>0:  221/221 (100.0%)
+  CF>0:  40/221 (18.1%)
+  Orphan COMPONENT: 0 | Multi-parent: 0 | Циклы PART_OF: 0
+  Изолированные узлы (доля): 0.000
+  Валидные графы: 221/221 (100.0%)

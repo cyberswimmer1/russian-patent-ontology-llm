@@ -1,0 +1,658 @@
+// ══════════════════════════════════════════════════════════════════
+// ЗАПРОС 1 — Полный граф патента
+// Возвращает все узлы и связи, относящиеся к указанному патенту.
+// Используется для визуализации онтологической структуры изобретения
+// в Neo4j Browser.
+// ══════════════════════════════════════════════════════════════════
+
+MATCH (n:patent)
+WHERE n.`patent:patentNumber` = "RU2638593C2"
+RETURN *
+
+
+// ══════════════════════════════════════════════════════════════════
+// ЗАПРОС 2 — Компоненты с функцией, похожие на системы других патентов
+//
+// Столбцы результата:
+//   source_patent       — номер патента-источника компонента
+//   component           — название компонента
+//   component_functions — список функций данного компонента
+//   analog_patent       — номер патента, в котором найдена похожая система
+//   analogous_system    — название похожей системы
+//   system_tech_results — технические результаты похожей системы
+//   similarity_score    — косинусное сходство эмбеддингов (0..1)
+// ══════════════════════════════════════════════════════════════════
+
+MATCH (comp:COMPONENT)
+WHERE comp.embedding IS NOT NULL
+  AND EXISTS {
+      MATCH (comp)-[:`patent:HAS_COMPONENT_FUNCTION`]->(:COMPONENT_FUNCTION)
+  }
+
+MATCH (comp)-[:`patent:PART_OF`*1..]->(source_sys:SYSTEM)
+MATCH (source_sys)-[:`patent:DESCRIBED_IN`]->(source_doc:PatentDocument)
+
+CALL db.index.vector.queryNodes('system_embedding_index', 10, comp.embedding)
+YIELD node AS target_sys, score
+
+WHERE score >= 0.93 AND score <= 0.98
+  AND target_sys.embedding IS NOT NULL
+  AND EXISTS {
+      MATCH (target_sys)-[:`patent:DESCRIBED_IN`]->(target_doc:PatentDocument)
+  }
+
+WITH comp, source_doc, target_sys, score
+MATCH (target_sys)-[:`patent:DESCRIBED_IN`]->(target_doc:PatentDocument)
+WHERE source_doc.uri <> target_doc.uri
+
+OPTIONAL MATCH (comp)-[:`patent:HAS_COMPONENT_FUNCTION`]->(cf:COMPONENT_FUNCTION)
+OPTIONAL MATCH (target_sys)-[:`patent:HAS_TECH_RESULT`]->(tr:TECH_RESULT)
+
+RETURN
+    source_doc.`patent:patentNumber`       AS source_patent,
+    comp.`rdfs:label`                      AS component,
+    collect(DISTINCT cf.`rdfs:label`)      AS component_functions,
+    target_doc.`patent:patentNumber`       AS analog_patent,
+    target_sys.`rdfs:label`                AS analogous_system,
+    collect(DISTINCT tr.`rdfs:label`)      AS system_tech_results,
+    round(score * 10000) / 10000           AS similarity_score
+ORDER BY similarity_score DESC, source_patent, component
+
+
+// ══════════════════════════════════════════════════════════════════
+// ЗАПРОС 3 — Патенты-аналоги по составу компонентов (векторный индекс HNSW)
+//
+// Для каждого компонента патента A выполняется поиск 500 ближайших
+// компонентов из других патентов по векторному индексу. Затем
+// вычисляется коэффициент Жаккара по совпавшим компонентам.
+//
+// Столбцы результата:
+//   patent_b            — номер патента-аналога
+//   система_B           — название системы патента-аналога
+//   совпавших_узлов     — количество компонентов A, нашедших аналог в B
+//   узлов_в_A           — всего компонентов в патенте A
+//   узлов_в_B           — всего компонентов в патенте B
+//   покрытие_A          — доля компонентов A, нашедших аналог (совпавших / всего_A)
+//   jaccard_score       — коэффициент Жаккара (совпавших / (A + B - совпавших))
+//   avg_node_similarity — среднее косинусное сходство совпавших пар
+// ══════════════════════════════════════════════════════════════════
+
+WITH 'RU2638593C2' AS source_patent_number
+
+MATCH (doc_a:PatentDocument {`patent:patentNumber`: source_patent_number})
+MATCH (sys_a:SYSTEM)-[:`patent:DESCRIBED_IN`]->(doc_a)
+MATCH (comp_a:COMPONENT)-[:`patent:PART_OF`*1..]->(sys_a)
+WHERE comp_a.embedding IS NOT NULL
+
+CALL db.index.vector.queryNodes('component_embedding_index', 500, comp_a.embedding)
+YIELD node AS comp_b, score
+WHERE score >= 0.60
+  AND comp_b <> comp_a
+
+MATCH (comp_b)-[:`patent:PART_OF`*1..]->(sys_b:SYSTEM)
+MATCH (sys_b)-[:`patent:DESCRIBED_IN`]->(doc_b:PatentDocument)
+WHERE doc_b.`patent:patentNumber` <> source_patent_number
+
+WITH source_patent_number, sys_a, sys_b, doc_b,
+     comp_a.`rdfs:label`          AS node_a,
+     max(score)                   AS best_sim,
+     collect(comp_b.`rdfs:label`)[0] AS best_node_b
+
+WITH source_patent_number, sys_a, sys_b, doc_b,
+     count(DISTINCT node_a)  AS matched,
+     avg(best_sim)           AS avg_sim,
+     collect(node_a)         AS all_nodes_a,
+     collect(best_node_b)    AS all_nodes_b
+
+MATCH (ca:COMPONENT)-[:`patent:PART_OF`*1..]->(sys_a)
+WHERE ca.embedding IS NOT NULL
+WITH sys_b, doc_b, matched, avg_sim, all_nodes_a, all_nodes_b,
+     count(DISTINCT ca) AS total_a
+
+MATCH (cb:COMPONENT)-[:`patent:PART_OF`*1..]->(sys_b)
+WHERE cb.embedding IS NOT NULL
+WITH sys_b, doc_b, matched, avg_sim, all_nodes_a, all_nodes_b, total_a,
+     count(DISTINCT cb) AS total_b
+
+WITH sys_b, doc_b, total_a, total_b, matched, avg_sim,
+     round(toFloat(matched) / total_a * 10000) / 10000                              AS покрытие_A,
+     round(toFloat(matched) / (total_a + total_b - matched) * 10000) / 10000        AS jaccard_score,
+     round(avg_sim * 10000) / 10000                                                  AS avg_node_similarity,
+     all_nodes_a[..5]  AS примеры_из_A,
+     all_nodes_b[..5]  AS примеры_из_B
+
+WHERE jaccard_score >= 0.08
+
+RETURN
+    doc_b.`patent:patentNumber`  AS patent_b,
+    sys_b.`rdfs:label`           AS система_B,
+    matched                      AS совпавших_узлов,
+    total_a                      AS узлов_в_A,
+    total_b                      AS узлов_в_B,
+    покрытие_A,
+    jaccard_score,
+    avg_node_similarity,
+    примеры_из_A,
+    примеры_из_B
+ORDER BY jaccard_score DESC, покрытие_A DESC
+LIMIT 20
+
+
+// ══════════════════════════════════════════════════════════════════
+// ЗАПРОС 4 — Патенты-аналоги по узлам и рёбрам (структурный изоморфизм)
+//
+// Расширяет запрос 3: помимо совпадения компонентов учитывает
+// совпадение структуры связей PART-OF. Итоговый score:
+//   combined_score = jaccard_узлов × 0.6 + покрытие_рёбер × 0.4
+//
+// Столбцы результата:
+//   patent_b            — номер патента-аналога
+//   система_B           — название системы патента-аналога
+//   совпавших_узлов     — компонентов A, нашедших аналог в B
+//   узлов_в_A / узлов_в_B — размеры патентов
+//   jaccard_узлов       — коэффициент Жаккара по компонентам
+//   рёбер_в_A           — количество PART-OF связей в патенте A
+//   совпавших_рёбер     — PART-OF из A, сохранившихся в маппинге на B
+//   покрытие_рёбер      — совпавших_рёбер / рёбер_в_A
+//   combined_score      — итоговая взвешенная оценка сходства
+//   примеры_маппинга    — до 5 пар совпавших компонентов "A → B"
+// ══════════════════════════════════════════════════════════════════
+
+WITH 'RU2638593C2' AS source_patent_number
+
+MATCH (doc_a:PatentDocument {`patent:patentNumber`: source_patent_number})
+MATCH (sys_a:SYSTEM)-[:`patent:DESCRIBED_IN`]->(doc_a)
+MATCH (comp_a:COMPONENT)-[:`patent:PART_OF`*1..]->(sys_a)
+WHERE comp_a.embedding IS NOT NULL
+
+WITH source_patent_number, sys_a, collect(comp_a) AS ca_list
+
+UNWIND ca_list AS ca1
+OPTIONAL MATCH (ca1)-[:`patent:PART_OF`]->(ca2:COMPONENT)
+WHERE ca2 IN ca_list
+
+WITH source_patent_number, sys_a, ca_list,
+     collect(DISTINCT CASE WHEN ca2 IS NOT NULL THEN [elementId(ca1), elementId(ca2)] END) AS raw_edges_a
+
+WITH source_patent_number, sys_a,
+     [c IN ca_list | {id: elementId(c), label: c.`rdfs:label`, emb: c.embedding}] AS comps_a,
+     [e IN raw_edges_a WHERE e IS NOT NULL] AS edges_a
+
+MATCH (sys_b:SYSTEM)-[:`patent:DESCRIBED_IN`]->(doc_b:PatentDocument)
+WHERE sys_b <> sys_a
+  AND doc_b.`patent:patentNumber` <> source_patent_number
+
+MATCH (comp_b:COMPONENT)-[:`patent:PART_OF`*1..]->(sys_b)
+WHERE comp_b.embedding IS NOT NULL
+
+WITH source_patent_number, sys_a, sys_b, doc_b, comps_a, edges_a,
+     collect(comp_b) AS cb_list
+
+UNWIND cb_list AS cb1
+OPTIONAL MATCH (cb1)-[:`patent:PART_OF`]->(cb2:COMPONENT)
+WHERE cb2 IN cb_list
+
+WITH source_patent_number, sys_a, sys_b, doc_b, comps_a, edges_a, cb_list,
+     collect(DISTINCT CASE WHEN cb2 IS NOT NULL THEN [elementId(cb1), elementId(cb2)] END) AS raw_edges_b
+
+WITH source_patent_number, sys_a, sys_b, doc_b, comps_a, edges_a,
+     [c IN cb_list | {id: elementId(c), label: c.`rdfs:label`, emb: c.embedding}] AS comps_b,
+     [e IN raw_edges_b WHERE e IS NOT NULL] AS edges_b
+
+UNWIND comps_a AS ca
+UNWIND comps_b AS cb
+WITH sys_b, doc_b, comps_a, comps_b, edges_a, edges_b, ca, cb,
+     gds.similarity.cosine(ca.emb, cb.emb) AS sim
+WHERE sim >= 0.80
+
+WITH sys_b, doc_b, comps_a, comps_b, edges_a, edges_b, ca, cb, sim
+ORDER BY sim DESC
+
+WITH sys_b, doc_b, comps_a, comps_b, edges_a, edges_b,
+     ca.id AS id_a, ca.label AS label_a,
+     collect(cb.id)[0]    AS id_b,
+     collect(cb.label)[0] AS label_b,
+     max(sim)             AS best_sim
+
+WITH sys_b, doc_b, comps_a, comps_b, edges_a, edges_b,
+     collect({id_a: id_a, id_b: id_b, label_a: label_a, label_b: label_b, sim: best_sim}) AS mapping,
+     count(*)      AS matched_nodes,
+     avg(best_sim) AS avg_sim
+
+WITH sys_b, doc_b, edges_a, edges_b, mapping, matched_nodes, avg_sim,
+     size(comps_a) AS total_a,
+     size(comps_b) AS total_b,
+     size(edges_a) AS total_edges_a,
+     size([e IN edges_a
+           WHERE any(m1 IN mapping WHERE m1.id_a = e[0])
+             AND any(m2 IN mapping WHERE m2.id_a = e[1])
+             AND any(eb IN edges_b
+                     WHERE eb[0] = [m IN mapping WHERE m.id_a = e[0]][0].id_b
+                       AND eb[1] = [m IN mapping WHERE m.id_a = e[1]][0].id_b)
+          ]) AS matched_edges
+
+WITH sys_b, doc_b, matched_nodes, total_edges_a, matched_edges, avg_sim, mapping,
+     total_a, total_b,
+     round(avg_sim * 10000) / 10000                                                       AS avg_node_similarity,
+     round(toFloat(matched_nodes) / (total_a + total_b - matched_nodes) * 10000) / 10000 AS node_jaccard,
+     CASE WHEN total_edges_a > 0
+          THEN round(toFloat(matched_edges) / total_edges_a * 10000) / 10000
+          ELSE 1.0 END                                                                    AS edge_coverage
+
+WITH sys_b, doc_b, total_a, total_b, matched_nodes, total_edges_a, matched_edges,
+     node_jaccard, avg_node_similarity, edge_coverage, mapping,
+     round((node_jaccard * 0.6 + edge_coverage * 0.4) * 10000) / 10000 AS combined_score
+
+WHERE node_jaccard >= 0.20
+
+RETURN
+    doc_b.`patent:patentNumber`                          AS patent_b,
+    sys_b.`rdfs:label`                                   AS система_B,
+    matched_nodes                                        AS совпавших_узлов,
+    total_a                                              AS узлов_в_A,
+    total_b                                              AS узлов_в_B,
+    node_jaccard                                         AS jaccard_узлов,
+    total_edges_a                                        AS рёбер_в_A,
+    matched_edges                                        AS совпавших_рёбер,
+    edge_coverage                                        AS покрытие_рёбер,
+    avg_node_similarity,
+    combined_score                                       AS итоговый_score,
+    [m IN mapping | m.label_a + ' → ' + m.label_b][..5] AS примеры_маппинга
+ORDER BY combined_score DESC
+LIMIT 20
+
+
+// ══════════════════════════════════════════════════════════════════
+// ЗАПРОС 5 — Поиск патентов-аналогов полным перебором (без индекса)
+//
+// Альтернатива запросу 3: вместо HNSW-индекса выполняется прямое
+// попарное сравнение эмбеддингов через gds.similarity.cosine.
+// Гарантирует полноту результатов, но значительно медленнее.
+//
+// Столбцы результата — те же, что в запросе 3:
+//   patent_b, система_B, совпавших_узлов, узлов_в_A, узлов_в_B,
+//   покрытие_A, jaccard_score, avg_node_similarity,
+//   примеры_из_A, примеры_из_B
+// ══════════════════════════════════════════════════════════════════
+
+WITH 'RU2638593C2' AS source_patent_number
+
+MATCH (doc_a:PatentDocument {`patent:patentNumber`: source_patent_number})
+MATCH (sys_a:SYSTEM)-[:`patent:DESCRIBED_IN`]->(doc_a)
+MATCH (comp_a:COMPONENT)-[:`patent:PART_OF`*1..]->(sys_a)
+WHERE comp_a.embedding IS NOT NULL
+
+WITH source_patent_number, sys_a, doc_a,
+     collect({label: comp_a.`rdfs:label`, emb: comp_a.embedding}) AS comps_a
+
+MATCH (sys_b:SYSTEM)-[:`patent:DESCRIBED_IN`]->(doc_b:PatentDocument)
+WHERE sys_b <> sys_a
+  AND doc_b.`patent:patentNumber` <> source_patent_number
+
+MATCH (comp_b:COMPONENT)-[:`patent:PART_OF`*1..]->(sys_b)
+WHERE comp_b.embedding IS NOT NULL
+
+WITH sys_b, doc_b, comps_a,
+     collect({label: comp_b.`rdfs:label`, emb: comp_b.embedding}) AS comps_b
+
+UNWIND comps_a AS ca
+UNWIND comps_b AS cb
+WITH sys_b, doc_b, comps_a, comps_b, ca, cb,
+     gds.similarity.cosine(ca.emb, cb.emb) AS sim
+WHERE sim >= 0.60
+
+WITH sys_b, doc_b, comps_a, comps_b, ca.label AS node_a, sim,
+     cb.label AS node_b
+ORDER BY sim DESC
+
+WITH sys_b, doc_b, comps_a, comps_b, node_a,
+     collect(node_b)[0] AS best_node_b,
+     max(sim)           AS best_sim
+
+WITH sys_b, doc_b,
+     size(comps_a) AS total_a,
+     size(comps_b) AS total_b,
+     count(*)                                                                          AS matched,
+     avg(best_sim)                                                                     AS avg_sim,
+     collect(node_a)[..5]      AS примеры_из_A,
+     collect(best_node_b)[..5] AS примеры_из_B
+
+WITH sys_b, doc_b, total_a, total_b, matched, avg_sim, примеры_из_A, примеры_из_B,
+     round(toFloat(matched) / total_a * 10000) / 10000                              AS покрытие_A,
+     round(toFloat(matched) / (total_a + total_b - matched) * 10000) / 10000        AS jaccard_score,
+     round(avg_sim * 10000) / 10000                                                  AS avg_node_similarity
+
+WHERE jaccard_score >= 0.08
+
+RETURN
+    doc_b.`patent:patentNumber`  AS patent_b,
+    sys_b.`rdfs:label`           AS система_B,
+    matched                      AS совпавших_узлов,
+    total_a                      AS узлов_в_A,
+    total_b                      AS узлов_в_B,
+    покрытие_A,
+    jaccard_score,
+    avg_node_similarity,
+    примеры_из_A,
+    примеры_из_B
+ORDER BY jaccard_score DESC, покрытие_A DESC
+LIMIT 20
+
+
+// ══════════════════════════════════════════════════════════════════
+// ЗАПРОС 6 — Семантический поиск патентов по тексту технического результата
+//
+// Находит патенты, технический результат которых семантически близок
+// к заданному поисковому запросу. Поиск выполняется через векторный
+// индекс по эмбеддингам узлов TECH_RESULT.
+//
+// Принцип работы: по ключевому слову находится опорный узел TECH_RESULT
+// с близким текстом, затем его эмбеддинг используется как вектор запроса
+// для поиска по индексу. В production-системе эмбеддинг вычислялся бы
+// той же моделью по произвольному тексту пользователя.
+//
+// Параметр:
+//   tr_keyword — ключевое слово для поиска опорного узла
+//
+// Столбцы результата:
+//   patent                — номер патента
+//   система               — название системы патента
+//   технический_результат — текст найденного тех. результата
+//   сходство              — косинусное сходство с запросом (0..1)
+// ══════════════════════════════════════════════════════════════════
+
+WITH 'надёжност' AS tr_keyword
+
+MATCH (seed:TECH_RESULT)
+WHERE toLower(seed.`rdfs:label`) CONTAINS toLower(tr_keyword)
+  AND seed.embedding IS NOT NULL
+WITH seed ORDER BY size(seed.`rdfs:label`) ASC LIMIT 1
+
+CALL db.index.vector.queryNodes('tr_embedding_index', 30, seed.embedding)
+YIELD node AS tr, score
+WHERE score >= 0.80
+  AND tr <> seed
+
+MATCH (sys:SYSTEM)-[:`patent:HAS_TECH_RESULT`]->(tr)
+MATCH (sys)-[:`patent:DESCRIBED_IN`]->(doc:PatentDocument)
+
+RETURN
+    doc.`patent:patentNumber`    AS patent,
+    sys.`rdfs:label`             AS система,
+    tr.`rdfs:label`              AS технический_результат,
+    round(score * 10000) / 10000 AS сходство
+ORDER BY сходство DESC
+LIMIT 15
+
+
+// ══════════════════════════════════════════════════════════════════
+// ЗАПРОС 7 — Поиск патентов по тексту системы И тексту технического результата
+//
+// Комбинированный семантический поиск по двум текстовым запросам.
+// Пользователь задаёт ключевые слова для системы и для ТР — запрос
+// находит патенты, удовлетворяющие обоим критериям одновременно.
+//
+// Алгоритм:
+//   1. По sys_keyword находится опорный узел SYSTEM → берётся его эмбеддинг
+//   2. По tr_keyword  находится опорный узел TECH_RESULT → берётся его эмбеддинг
+//   3. Векторный индекс system_embedding_index → топ-100 похожих систем
+//   4. Для каждой найденной системы: gds.similarity.cosine её ТР
+//      с эмбеддингом опорного TECH_RESULT
+//   5. Отбираются патенты, прошедшие оба порога сходства
+//
+// Параметры (менять в первых двух строках):
+//   sys_keyword — ключевое слово для поиска похожей системы
+//   tr_keyword  — ключевое слово для поиска похожего тех. результата
+//
+// Столбцы результата:
+//   patent                — номер патента-аналога
+//   система               — название системы аналога
+//   технический_результат — текст ТР аналога
+//   сходство_системы      — косинусное сходство систем (0..1)
+//   сходство_TR           — косинусное сходство тех. результатов (0..1)
+//   итоговое_сходство     — среднее двух сходств
+// ══════════════════════════════════════════════════════════════════
+
+WITH 'насос' AS sys_keyword,
+     'надёжност' AS tr_keyword
+
+// Находим опорный узел SYSTEM по ключевому слову
+MATCH (seed_sys:SYSTEM)
+WHERE toLower(seed_sys.`rdfs:label`) CONTAINS toLower(sys_keyword)
+  AND seed_sys.embedding IS NOT NULL
+WITH tr_keyword, seed_sys ORDER BY size(seed_sys.`rdfs:label`) ASC LIMIT 1
+
+// Находим опорный узел TECH_RESULT по ключевому слову
+MATCH (seed_tr:TECH_RESULT)
+WHERE toLower(seed_tr.`rdfs:label`) CONTAINS toLower(tr_keyword)
+  AND seed_tr.embedding IS NOT NULL
+WITH seed_sys, seed_tr ORDER BY size(seed_tr.`rdfs:label`) ASC LIMIT 1
+
+// Шаг 1: поиск похожих систем через векторный индекс
+CALL db.index.vector.queryNodes('system_embedding_index', 100, seed_sys.embedding)
+YIELD node AS sys_b, score AS sys_score
+WHERE sys_score >= 0.70
+  AND sys_b <> seed_sys
+
+MATCH (sys_b)-[:`patent:DESCRIBED_IN`]->(doc_b:PatentDocument)
+
+// Шаг 2: для каждой найденной системы сравниваем её ТР с опорным seed_tr
+MATCH (sys_b)-[:`patent:HAS_TECH_RESULT`]->(tr_b:TECH_RESULT)
+WHERE tr_b.embedding IS NOT NULL
+
+WITH doc_b, sys_b, sys_score, tr_b, seed_tr,
+     gds.similarity.cosine(tr_b.embedding, seed_tr.embedding) AS tr_score
+WHERE tr_score >= 0.65
+
+RETURN
+    doc_b.`patent:patentNumber`                                AS patent,
+    sys_b.`rdfs:label`                                         AS система,
+    tr_b.`rdfs:label`                                          AS технический_результат,
+    round(sys_score * 10000) / 10000                           AS сходство_системы,
+    round(tr_score  * 10000) / 10000                           AS сходство_TR,
+    round((sys_score * 0.5 + tr_score * 0.5) * 10000) / 10000 AS итоговое_сходство
+ORDER BY итоговое_сходство DESC
+LIMIT 15
+
+
+// ══════════════════════════════════════════════════════════════════
+// ЗАПРОС 8 — Проверочная выборка на основе цитирований
+//
+// Выбирает пары патентов (A → B), где A цитирует B, и оба патента
+// присутствуют в коллекции. Такие пары служат «эталоном сходства»:
+// если A цитирует B — они тематически близки, и семантический поиск
+// должен их находить.
+//
+// Столбцы результата:
+//   citing_patent  — патент, который цитирует
+//   cited_patent   — патент, который процитирован
+//   sys_citing     — система цитирующего патента
+//   sys_cited      — система процитированного патента
+//   total_pairs    — общее число таких пар в коллекции
+// ══════════════════════════════════════════════════════════════════
+
+MATCH (doc_a:PatentDocument)-[]->(cited_node:CitedPatent)
+
+MATCH (doc_b:PatentDocument)
+WHERE doc_b.`patent:patentNumber` = cited_node.`rdfs:label`
+  AND doc_a <> doc_b
+
+MATCH (sys_a:SYSTEM)-[:`patent:DESCRIBED_IN`]->(doc_a)
+MATCH (sys_b:SYSTEM)-[:`patent:DESCRIBED_IN`]->(doc_b)
+WHERE sys_a.embedding IS NOT NULL AND sys_b.embedding IS NOT NULL
+
+RETURN
+    doc_a.`patent:patentNumber`  AS citing_patent,
+    doc_b.`patent:patentNumber`  AS cited_patent,
+    sys_a.`rdfs:label`           AS sys_citing,
+    sys_b.`rdfs:label`           AS sys_cited
+ORDER BY citing_patent
+LIMIT 500
+
+
+// ══════════════════════════════════════════════════════════════════
+// ЗАПРОС 9 — Пересечение патентов: цитирования + семантическое сходство
+//
+// Для каждой цитируемой пары из коллекции вычисляется:
+//   — семантическое сходство систем (косинус эмбеддингов)
+//   — коэффициент Жаккара по составу компонентов
+//
+// Позволяет проверить, совпадают ли «цитируемые» пары и «семантически
+// похожие» пары — то есть валидировать качество векторного поиска
+// на основе реальной патентной структуры.
+//
+// Столбцы результата:
+//   citing_patent    — цитирующий патент
+//   cited_patent     — цитируемый патент
+//   sys_similarity   — косинусное сходство систем
+//   matched_comps    — число совпавших компонентов
+//   total_a / total_b — размер каждого патента
+//   jaccard          — Жаккар по компонентам
+// ══════════════════════════════════════════════════════════════════
+
+MATCH (doc_a:PatentDocument)-[]->(cited_node:CitedPatent)
+
+MATCH (doc_b:PatentDocument)
+WHERE doc_b.`patent:patentNumber` = cited_node.`rdfs:label`
+  AND doc_a <> doc_b
+
+MATCH (sys_a:SYSTEM)-[:`patent:DESCRIBED_IN`]->(doc_a)
+MATCH (sys_b:SYSTEM)-[:`patent:DESCRIBED_IN`]->(doc_b)
+WHERE sys_a.embedding IS NOT NULL AND sys_b.embedding IS NOT NULL
+
+WITH doc_a, doc_b, sys_a, sys_b,
+     round(gds.similarity.cosine(sys_a.embedding, sys_b.embedding) * 10000) / 10000
+         AS sys_similarity
+
+OPTIONAL MATCH (ca:COMPONENT)-[:`patent:PART_OF`*1..]->(sys_a)
+WHERE ca.embedding IS NOT NULL
+WITH doc_a, doc_b, sys_a, sys_b, sys_similarity,
+     collect(DISTINCT ca) AS comps_a
+
+OPTIONAL MATCH (cb:COMPONENT)-[:`patent:PART_OF`*1..]->(sys_b)
+WHERE cb.embedding IS NOT NULL
+WITH doc_a, doc_b, sys_similarity, comps_a,
+     collect(DISTINCT cb) AS comps_b
+
+UNWIND comps_a AS ca
+UNWIND comps_b AS cb
+WITH doc_a, doc_b, sys_similarity, comps_a, comps_b, ca, cb,
+     gds.similarity.cosine(ca.embedding, cb.embedding) AS sim
+WHERE sim >= 0.80
+
+// matched = min(уникальных ca, уникальных cb) — гарантирует matched ≤ min(total_a, total_b)
+// и, следовательно, jaccard ∈ [0, 1]
+WITH doc_a, doc_b, sys_similarity, comps_a, comps_b,
+     count(DISTINCT ca) AS matched_ca,
+     count(DISTINCT cb) AS matched_cb
+
+WITH doc_a, doc_b, sys_similarity,
+     CASE WHEN matched_ca < matched_cb THEN matched_ca ELSE matched_cb END AS matched_comps,
+     size(comps_a) AS total_a,
+     size(comps_b) AS total_b
+
+WITH doc_a, doc_b, sys_similarity, matched_comps, total_a, total_b,
+     CASE WHEN total_a + total_b - matched_comps > 0
+          THEN round(toFloat(matched_comps) /
+               (total_a + total_b - matched_comps) * 10000) / 10000
+          ELSE 0.0 END AS jaccard
+
+RETURN
+    doc_a.`patent:patentNumber`  AS citing_patent,
+    doc_b.`patent:patentNumber`  AS cited_patent,
+    sys_similarity,
+    matched_comps,
+    total_a,
+    total_b,
+    jaccard
+ORDER BY jaccard DESC, sys_similarity DESC
+LIMIT 200
+
+
+// ══════════════════════════════════════════════════════════════════
+// ЗАПРОС 10 — Точность поиска: Precision@K на цитированиях
+//
+// Для заданного патента A оценивает точность семантического поиска:
+// выполняет поиск топ-K аналогов по коэффициенту Жаккара, затем
+// проверяет, сколько из найденных патентов A действительно цитировал.
+//
+//   Precision@K = (найдено цитируемых в топ-K) / K
+//
+// Чем выше — тем точнее поиск совпадает с реальными ссылками.
+//
+// Параметры:
+//   source_patent_number — номер патента-запроса
+//   top_k                — глубина поиска
+//
+// Столбцы результата:
+//   rank              — позиция в топ-K
+//   found_patent      — найденный патент-аналог
+//   jaccard           — Жаккар по компонентам
+//   is_cited          — 1 если A цитировал этот патент, иначе 0
+//   precision_at_rank — текущая точность (нарастающим итогом)
+// ══════════════════════════════════════════════════════════════════
+
+WITH 'RU2703431C1' AS source_patent_number
+
+// Шаг 1: эталонные цитирования (ground truth)
+MATCH (doc_a:PatentDocument {`patent:patentNumber`: source_patent_number})
+OPTIONAL MATCH (doc_a)-[]->(cited_node:CitedPatent)
+OPTIONAL MATCH (doc_cited:PatentDocument)
+WHERE doc_cited.`patent:patentNumber` = cited_node.`rdfs:label`
+WITH doc_a, collect(DISTINCT doc_cited.`patent:patentNumber`) AS ground_truth
+
+// Шаг 2: pre-compute total_a, несём doc_a и sys_a дальше
+MATCH (sys_a:SYSTEM)-[:`patent:DESCRIBED_IN`]->(doc_a)
+MATCH (comp_a_cnt:COMPONENT)-[:`patent:PART_OF`*1..]->(sys_a)
+WHERE comp_a_cnt.embedding IS NOT NULL
+WITH ground_truth, doc_a, sys_a,
+     count(DISTINCT comp_a_cnt) AS total_a
+
+// Шаг 3: векторный поиск аналогов
+MATCH (comp_a:COMPONENT)-[:`patent:PART_OF`*1..]->(sys_a)
+WHERE comp_a.embedding IS NOT NULL
+
+CALL db.index.vector.queryNodes('component_embedding_index', 500, comp_a.embedding)
+YIELD node AS comp_b, score
+WHERE score >= 0.60 AND comp_b <> comp_a
+
+MATCH (comp_b)-[:`patent:PART_OF`*1..]->(sys_b:SYSTEM)
+MATCH (sys_b)-[:`patent:DESCRIBED_IN`]->(doc_b:PatentDocument)
+WHERE doc_b <> doc_a
+
+WITH ground_truth, total_a, doc_a, sys_b, doc_b,
+     comp_a.`rdfs:label` AS node_a, max(score) AS best_sim
+
+WITH ground_truth, total_a, doc_a, sys_b, doc_b,
+     count(DISTINCT node_a) AS matched
+
+MATCH (cb:COMPONENT)-[:`patent:PART_OF`*1..]->(sys_b)
+WHERE cb.embedding IS NOT NULL
+WITH ground_truth, doc_b, matched, total_a,
+     count(DISTINCT cb) AS total_b
+
+WITH ground_truth, doc_b,
+     round(toFloat(matched) / (total_a + total_b - matched) * 10000) / 10000 AS jaccard
+WHERE jaccard >= 0.08
+ORDER BY jaccard DESC
+LIMIT 20
+
+// Шаг 4: собираем в списки, считаем Precision@rank через REDUCE (OVER не поддерживается)
+WITH ground_truth,
+     collect(doc_b.`patent:patentNumber`) AS found_patents,
+     collect(jaccard)                     AS jaccard_scores
+
+UNWIND range(0, size(found_patents) - 1) AS i
+
+WITH ground_truth, found_patents, jaccard_scores, i,
+     REDUCE(hits = 0, j IN range(0, i) |
+         hits + CASE WHEN found_patents[j] IN ground_truth THEN 1 ELSE 0 END
+     ) AS hits_so_far
+
+RETURN
+    i + 1                                                          AS rank,
+    found_patents[i]                                               AS found_patent,
+    jaccard_scores[i]                                              AS jaccard,
+    CASE WHEN found_patents[i] IN ground_truth THEN 1 ELSE 0 END   AS is_cited,
+    round(toFloat(hits_so_far) / (i + 1) * 10000) / 10000         AS precision_at_rank
+ORDER BY rank

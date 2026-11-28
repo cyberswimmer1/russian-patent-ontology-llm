@@ -1,0 +1,26 @@
+services:
+  2_neo4j_mistral:
+    image: neo4j:5.26.21
+    container_name: 2_neo4j_mistral
+    ports:
+      - "7476:7474"
+      - "7689:7687"
+    environment:
+      NEO4J_AUTH: neo4j/testpassword
+      NEO4J_PLUGINS: '["n10s"]'
+      NEO4J_dbms_security_procedures_unrestricted: "gds.*,n10s.*,semantics.*"
+      NEO4J_dbms_security_procedures_allowlist: "gds.*,n10s.*,semantics.*"
+      NEO4J_server_memory_heap_initial__size: "4g"
+      NEO4J_server_memory_heap_max__size: "8g"
+      NEO4J_server_memory_pagecache_size: "4g"
+      NEO4J_dbms_memory_transaction_total_max: "0"
+    deploy:
+      resources:
+        limits:
+          memory: 20g
+    volumes:
+      - neo4j_mistral_data_2:/data
+      - ./plugins:/plugins
+
+volumes:
+  neo4j_mistral_data_2:

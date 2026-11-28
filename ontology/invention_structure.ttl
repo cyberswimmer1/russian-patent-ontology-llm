@@ -1,0 +1,241 @@
+@prefix : <http://example.org/patent-component-ontology#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+#################################################################
+### ONTOLOGY METADATA
+#################################################################
+
+:PatentComponentOntology rdf:type owl:Ontology ;
+    rdfs:label "Patent Component Ontology" ;
+    rdfs:comment "Онтология для описания патентов: система, компоненты, функции компонентов, технические результаты" ;
+    owl:versionInfo "4.0-component-function" .
+
+#################################################################
+### TOP-LEVEL CLASSES - ДВА НЕЗАВИСИМЫХ КОРНЯ
+#################################################################
+
+:TechnicalEntity rdf:type owl:Class ;
+    rdfs:label "Technical Entity" ;
+    rdfs:comment "Сущности, описывающие техническое решение (система, компоненты, функции компонентов, результаты)" .
+
+:BibliographicEntity rdf:type owl:Class ;
+    rdfs:label "Bibliographic Entity" ;
+    rdfs:comment "Сущности, описывающие патентный документ (метаданные, авторы, классификация, цитаты)" .
+
+# Запретить пересечение доменов
+:TechnicalEntity owl:disjointWith :BibliographicEntity .
+
+#################################################################
+### TECHNICAL DOMAIN CLASSES
+#################################################################
+
+:SYSTEM rdf:type owl:Class ;
+    rdfs:subClassOf :TechnicalEntity ;
+    rdfs:label "System" ;
+    rdfs:comment "Родовое понятие, название изобретения" .
+
+:COMPONENT rdf:type owl:Class ;
+    rdfs:subClassOf :TechnicalEntity ;
+    rdfs:label "Component" ;
+    rdfs:comment "Материальная конструктивная часть устройства. Включает отверстия, поверхности, зубья, слои, оси. Если название детали включает функцию (например, 'отверстие для крепления'), вся фраза = COMPONENT" .
+
+:COMPONENT_FUNCTION rdf:type owl:Class ;
+    rdfs:subClassOf :TechnicalEntity ;
+    rdfs:label "Component Function" ;
+    rdfs:comment "Функциональная характеристика COMPONENT: действие, назначение или техническая функция, которую выполняет компонент. Не является физической деталью. Примеры: 'для охлаждения', 'для направления потока', 'обеспечивает герметичность'" .
+
+:TECH_RESULT rdf:type owl:Class ;
+    rdfs:subClassOf :TechnicalEntity ;
+    rdfs:label "Tech Result" ;
+    rdfs:comment "Технический результат, эффект, выгода или преимущество, достигаемое изобретением. Не относится к конструкции" .
+
+# Технические классы не пересекаются
+:SYSTEM owl:disjointWith :COMPONENT , :COMPONENT_FUNCTION , :TECH_RESULT .
+:COMPONENT owl:disjointWith :COMPONENT_FUNCTION , :TECH_RESULT .
+:COMPONENT_FUNCTION owl:disjointWith :TECH_RESULT .
+
+#################################################################
+### BIBLIOGRAPHIC DOMAIN CLASSES
+#################################################################
+
+:PatentDocument rdf:type owl:Class ;
+    rdfs:subClassOf :BibliographicEntity ;
+    rdfs:label "Patent Document" .
+
+:Inventor rdf:type owl:Class ;
+    rdfs:subClassOf :BibliographicEntity ;
+    rdfs:label "Inventor" .
+
+:Assignee rdf:type owl:Class ;
+    rdfs:subClassOf :BibliographicEntity ;
+    rdfs:label "Assignee" .
+
+:IPC rdf:type owl:Class ;
+    rdfs:subClassOf :BibliographicEntity ;
+    rdfs:label "IPC Classification" .
+
+#################################################################
+### TECHNICAL OBJECT PROPERTIES 
+#################################################################
+
+:PART_OF rdf:type owl:ObjectProperty , owl:TransitiveProperty ;
+    rdfs:label "part of" ;
+    rdfs:comment "CHILD → PARENT. Допускает: COMPONENT→COMPONENT, COMPONENT→SYSTEM, SYSTEM→SYSTEM" ;
+    rdfs:domain :TechnicalEntity ;
+    rdfs:range :TechnicalEntity .
+
+:LOCATED_AT rdf:type owl:ObjectProperty ;
+    rdfs:label "located at" ;
+    rdfs:comment "Пространственное положение. По правилам извлечения: только между COMPONENT" ;
+    rdfs:domain :TechnicalEntity ;
+    rdfs:range :TechnicalEntity .
+
+:CONNECTED_WITH rdf:type owl:ObjectProperty , owl:SymmetricProperty ;
+    rdfs:label "connected with" ;
+    rdfs:comment "Функциональное соединение. По правилам: только COMPONENT↔COMPONENT" ;
+    rdfs:domain :TechnicalEntity ;
+    rdfs:range :TechnicalEntity .
+
+:HAS_COMPONENT_FUNCTION rdf:type owl:ObjectProperty ;
+    rdfs:label "has component function" ;
+    rdfs:comment "COMPONENT → COMPONENT_FUNCTION. Функция детали" ;
+    rdfs:domain :COMPONENT ;
+    rdfs:range :COMPONENT_FUNCTION .
+
+:IN_MANNER_OF rdf:type owl:ObjectProperty ;
+    rdfs:label "in manner of" ;
+    rdfs:comment "Способ исполнения. По правилам: только COMPONENT" ;
+    rdfs:domain :TechnicalEntity ;
+    rdfs:range :TechnicalEntity .
+
+:HAS_TECH_RESULT rdf:type owl:ObjectProperty ;
+    rdfs:label "has tech result" ;
+    rdfs:comment "SYSTEM → TECH_RESULT. Технический результат изобретения" ;
+    rdfs:domain :SYSTEM ;
+    rdfs:range :TECH_RESULT .
+
+#################################################################
+### CROSS-DOMAIN OBJECT PROPERTIES
+#################################################################
+
+:DESCRIBED_IN rdf:type owl:ObjectProperty ;
+    rdfs:label "described in" ;
+    rdfs:comment "Техническая сущность описана в патентном документе" ;
+    rdfs:domain :TechnicalEntity ;
+    rdfs:range :PatentDocument .
+
+:HAS_INVENTOR rdf:type owl:ObjectProperty ;
+    rdfs:label "has inventor" ;
+    rdfs:domain :PatentDocument ;
+    rdfs:range :Inventor .
+
+:HAS_ASSIGNEE rdf:type owl:ObjectProperty ;
+    rdfs:label "has assignee" ;
+    rdfs:domain :PatentDocument ;
+    rdfs:range :Assignee .
+
+:HAS_IPC rdf:type owl:ObjectProperty ;
+    rdfs:label "has IPC" ;
+    rdfs:domain :PatentDocument ;
+    rdfs:range :IPC .
+
+#################################################################
+### DATA PROPERTIES
+#################################################################
+
+# ─── PatentDocument ─────────────────────────────────────────────
+
+:patentNumber rdf:type owl:DatatypeProperty ;
+    rdfs:label "patent number" ;
+    rdfs:domain :PatentDocument ;
+    rdfs:range xsd:string .
+
+:patentPublicationDate rdf:type owl:DatatypeProperty ;
+    rdfs:label "patent publication date" ;
+    rdfs:domain :PatentDocument ;
+    rdfs:range xsd:date .
+
+:technicalField rdf:type owl:DatatypeProperty ;
+    rdfs:label "technical field" ;
+    rdfs:comment "ОПЦИОНАЛЬНО: Область техники, к которой относится изобретение" ;
+    rdfs:domain :PatentDocument ;
+    rdfs:range xsd:string .
+
+:patentAbstract rdf:type owl:DatatypeProperty ;
+    rdfs:label "patent abstract" ;
+    rdfs:comment "ОПЦИОНАЛЬНО: Краткое описание изобретения (абстракт), по которому построена компонентная структура" ;
+    rdfs:domain :PatentDocument ;
+    rdfs:range xsd:string .
+
+:citedPatentNumber rdf:type owl:DatatypeProperty ;
+    rdfs:label "cited patent number" ;
+    rdfs:comment "Номер цитируемого патента (может быть несколько значений)" ;
+    rdfs:domain :PatentDocument ;
+    rdfs:range xsd:string .
+
+# ─── Inventor ───────────────────────────────────────────────────
+
+:inventorName rdf:type owl:DatatypeProperty ;
+    rdfs:label "inventor name" ;
+    rdfs:domain :Inventor ;
+    rdfs:range xsd:string .
+
+# ─── Assignee ───────────────────────────────────────────────────
+
+:assigneeName rdf:type owl:DatatypeProperty ;
+    rdfs:label "assignee name" ;
+    rdfs:domain :Assignee ;
+    rdfs:range xsd:string .
+
+# ─── IPC ───────────────────────────────────────────────────────
+
+:ipcCode rdf:type owl:DatatypeProperty ;
+    rdfs:label "IPC code" ;
+    rdfs:domain :IPC ;
+    rdfs:range xsd:string .
+
+
+
+#################################################################
+### OWL RESTRICTIONS
+#################################################################
+
+# TECH_RESULT должен быть связан с SYSTEM через HAS_TECH_RESULT
+:TECH_RESULT rdf:type owl:Class ;
+    owl:equivalentClass [
+        rdf:type owl:Class ;
+        owl:intersectionOf (
+            :TECH_RESULT
+            [ rdf:type owl:Restriction ;
+              owl:onProperty [ owl:inverseOf :HAS_TECH_RESULT ] ;
+              owl:someValuesFrom :SYSTEM ]
+        )
+    ] .
+
+# COMPONENT_FUNCTION должен быть связан с COMPONENT через обратное свойство
+:COMPONENT_FUNCTION rdf:type owl:Class ;
+    owl:equivalentClass [
+        rdf:type owl:Class ;
+        owl:intersectionOf (
+            :COMPONENT_FUNCTION
+            [ rdf:type owl:Restriction ;
+              owl:onProperty [ owl:inverseOf :HAS_COMPONENT_FUNCTION ] ;
+              owl:someValuesFrom :COMPONENT ]
+        )
+    ] .
+
+# COMPONENT должен быть связан с системой или другим компонентом через PART_OF
+:COMPONENT rdf:type owl:Class ;
+    owl:equivalentClass [
+        rdf:type owl:Class ;
+        owl:intersectionOf (
+            :COMPONENT
+            [ rdf:type owl:Restriction ;
+              owl:onProperty :PART_OF ;
+              owl:someValuesFrom :TechnicalEntity ]
+        )
+    ] .
+
