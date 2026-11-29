@@ -43,6 +43,10 @@ Gold standard: 280 manually annotated abstracts; main subset 227. Final version:
 
 Code — MIT. Gold annotations and ontology schema — CC BY 4.0.
 
+## Archive / Архивная версия
+
+Archived version of this repository: [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24658514.svg)](https://doi.org/10.5281/zenodo.24658514)
+
 ## Citation / Для цитирования
 
 Korobkin D.M., Korolev A.E. A Method for Automated Construction of the Invention Structure Ontology from Russian-Language Patent Abstracts. (DOI will be added upon publication.)
